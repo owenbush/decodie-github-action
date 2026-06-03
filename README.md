@@ -16,6 +16,7 @@ on:
 
 jobs:
   analyze:
+    if: "!contains(github.event.pull_request.labels.*.name, 'skip-decodie')"
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -128,6 +129,20 @@ Store whichever you use as a GitHub repository secret.
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     flag-stale: 'false'
 ```
+
+### Skip analysis for specific PRs
+
+Add a label condition to your workflow so contributors can bypass analysis on a per-PR basis by adding a `skip-decodie` label:
+
+```yaml
+jobs:
+  analyze:
+    if: "!contains(github.event.pull_request.labels.*.name, 'skip-decodie')"
+    runs-on: ubuntu-latest
+    # ...
+```
+
+This is useful for dependency bumps, documentation-only changes, or any PR where analysis would be noise. Add the `skip-decodie` label before the PR is opened (or re-push after adding it) to prevent the workflow from running.
 
 ## Configuration
 
