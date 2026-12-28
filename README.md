@@ -4,7 +4,7 @@
 
 Automatically analyze changed files in pull requests and generate [Decodie](https://decodie.owenbush.dev) learning entries using the same [Decodie skill](https://github.com/owenbush/decodie-skill) that powers Claude Code, Cursor, Gemini CLI, and the VSCode extension.
 
-Built on top of [claude-code-action](https://github.com/anthropics/claude-code-action) — runs the Decodie skill's analyze and flag-stale modes in your CI pipeline.
+Runs the Decodie skill with [OpenCode](https://opencode.ai), so you can use models from Anthropic, OpenAI, Google, Mistral, xAI, DeepSeek and others.
 
 ## Quick Start
 
@@ -25,32 +25,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.head_ref }}
-      - uses: owenbush/decodie-github-action@v1
+          fetch-depth: 0 # needed to flag stale entries
+      - uses: owenbush/decodie-github-action@v2
         with:
-          # Use ONE of:
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          # claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          model: anthropic/claude-sonnet-5-5
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
 ## What It Does
 
-1. **Installs the [Decodie skill](https://github.com/owenbush/decodie-skill)** via the [Agent Skills](https://agentskills.io) specification
-2. **Runs Claude Code** via [claude-code-action](https://github.com/anthropics/claude-code-action) to analyze changed files
+1. **Finds the changed files** and applies your filters
+2. **Runs the [Decodie skill](https://github.com/owenbush/decodie-skill)** with OpenCode and the model you chose
 3. **Generates structured entries** — patterns, decisions, rationale, code snippets, key concepts
 4. **Flags stale entries** — existing entries whose referenced files were touched in the PR get marked `stale: true` so the VSCode extension and web UI can surface them
 5. **Commits entries to `.decodie/`** in the PR branch for use with the VSCode extension and web UI
 6. **Posts a PR comment** summarizing the analysis (and any newly-stale entries) with collapsible sections per file
 
-Because it uses the same Decodie skill, entries are identical in format and quality to what you get from any agent with the skill installed or "Analyze File" in the VSCode extension.
+Entries use the same skill and format as any other agent with the skill installed. Quality depends on the model you choose.
 
 ## Inputs
 
 | Input | Description | Default |
 |-------|-------------|---------|
-| `anthropic-api-key` | Anthropic API key (provide this or `claude-code-oauth-token`) | `""` |
-| `claude-code-oauth-token` | Claude Code OAuth token (provide this or `anthropic-api-key`) | `""` |
+| `model` | Model to use, as `provider/model` | required |
+| `api-key` | API key for that provider | required |
+| `base-url` | Base URL of an OpenAI-compatible API, for providers OpenCode does not know about | `""` |
 | `mode` | Analysis mode: `selective` or `exhaustive` | `selective` |
-| `model` | Claude model to use | `claude-sonnet-4-6` |
 | `max-files` | Maximum number of changed files to analyze (0 for no limit) | `10` |
 | `include` | Comma-separated glob patterns for files to include | `""` |
 | `exclude` | Comma-separated glob patterns for files to exclude | `""` |
@@ -59,13 +59,23 @@ Because it uses the same Decodie skill, entries are identical in format and qual
 | `flag-stale` | Whether to flag existing entries as stale when their referenced files change in this PR | `true` |
 | `github-token` | GitHub token with repo and pull request permissions | `${{ github.token }}` |
 
-### Authentication
+### Models
 
-Provide **one** of:
-- **`anthropic-api-key`** — pay-per-token from [console.anthropic.com](https://console.anthropic.com/)
-- **`claude-code-oauth-token`** — uses your Claude Pro/Max subscription (run `claude setup-token` to generate one)
+`model` is `provider/model`. The provider names are the ones [OpenCode uses](https://opencode.ai/docs/providers), for example `anthropic`, `openai`, `google`, `mistral`, `xai`, `deepseek` and `openrouter`. Store the provider's API key as a GitHub repository secret, and set a spending limit on it if your provider allows that.
 
-Store whichever you use as a GitHub repository secret.
+For anything else with an OpenAI-compatible API, set `base-url` and choose any provider name:
+
+```yaml
+- uses: owenbush/decodie-github-action@v2
+  with:
+    model: cloudflare/@cf/zai-org/glm-5.3
+    base-url: https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1
+    api-key: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+```
+
+### Moving from v1
+
+v1 only supports Claude and stays available. To move to v2, replace `anthropic-api-key` with `api-key`, and add the provider to `model` (`claude-sonnet-5-5` becomes `anthropic/claude-sonnet-5-5`). v2 does not support Claude subscription tokens (`claude-code-oauth-token`), so stay on v1 if you use one.
 
 ## Usage Examples
 
@@ -75,17 +85,19 @@ Store whichever you use as a GitHub repository secret.
 - uses: actions/checkout@v4
   with:
     ref: ${{ github.head_ref }}
-- uses: owenbush/decodie-github-action@v1
+- uses: owenbush/decodie-github-action@v2
   with:
-    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+    model: anthropic/claude-sonnet-5-5
+    api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
 ### With File Filtering
 
 ```yaml
-- uses: owenbush/decodie-github-action@v1
+- uses: owenbush/decodie-github-action@v2
   with:
-    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+    model: anthropic/claude-sonnet-5-5
+    api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     include: "src/**/*.ts,lib/**/*.ts"
     exclude: "**/*.test.ts,**/*.spec.ts"
     max-files: 5
@@ -94,27 +106,30 @@ Store whichever you use as a GitHub repository secret.
 ### Comment Only (no commit)
 
 ```yaml
-- uses: owenbush/decodie-github-action@v1
+- uses: owenbush/decodie-github-action@v2
   with:
-    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+    model: anthropic/claude-sonnet-5-5
+    api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     commit: 'false'
 ```
 
 ### Commit Only (no comment)
 
 ```yaml
-- uses: owenbush/decodie-github-action@v1
+- uses: owenbush/decodie-github-action@v2
   with:
-    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+    model: anthropic/claude-sonnet-5-5
+    api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     comment: 'false'
 ```
 
 ### Exhaustive Mode
 
 ```yaml
-- uses: owenbush/decodie-github-action@v1
+- uses: owenbush/decodie-github-action@v2
   with:
-    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+    model: anthropic/claude-sonnet-5-5
+    api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     mode: exhaustive
     max-files: 3
 ```
@@ -124,9 +139,10 @@ Store whichever you use as a GitHub repository secret.
 `flag-stale` is enabled by default. To skip it (for example, on repos that don't yet have a baseline of verified entries):
 
 ```yaml
-- uses: owenbush/decodie-github-action@v1
+- uses: owenbush/decodie-github-action@v2
   with:
-    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+    model: anthropic/claude-sonnet-5-5
+    api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     flag-stale: 'false'
 ```
 
@@ -152,7 +168,7 @@ By default, the Decodie skill skips binaries, lock files, vendor directories, an
 
 ### Cost Control
 
-Each analyzed file makes Claude API calls. To keep costs predictable:
+Each analyzed file makes model API calls. To keep costs predictable:
 
 - Use `max-files` to cap the number of files per PR (default: 10)
 - Use `include` to limit analysis to specific directories
@@ -171,15 +187,22 @@ permissions:
 
 Use `actions/checkout` with `ref: ${{ github.head_ref }}` so commits go to the PR branch.
 
+### Security
+
+The model reads code from the pull request, which could contain text that tries to manipulate it. To limit what that can do:
+
+- The model has no shell or web tools and is never given the GitHub token. It can read files and write only the new Decodie entries.
+- It works in a copy of the repository without `.git`, symbolic links or `.env` files.
+- OpenCode config, plugins and agent instructions in the repository are ignored.
+- Entries are checked before anything is committed, and existing entries cannot be changed by the model.
+
+A malicious pull request can still produce misleading entries, so review them like any other change. Use this action with `pull_request`, not `pull_request_target`.
+
 ## How It Works
 
-This action is a composite wrapper around [anthropics/claude-code-action](https://github.com/anthropics/claude-code-action). It:
-
-1. Installs the [Decodie skill](https://github.com/owenbush/decodie-skill) via `npx skills add owenbush/decodie-skill`
-2. Runs `claude-code-action` with a prompt that instructs Claude to use the skill's analyze mode on the PR's changed files
-3. The skill handles everything: file discovery, analysis, entry generation, schema compliance, duplicate detection, and writing to `.decodie/`
-
-This means the entries are generated by the exact same skill used in Claude Code, Cursor, Gemini CLI, and the VSCode extension — same prompts, same schema, same quality.
+1. `scripts/prepare.mjs` finds the changed files, flags stale entries and makes the copy the model works in
+2. `scripts/analyze.mjs` runs OpenCode with the `decodie-analyze` skill
+3. `scripts/publish.mjs` checks the new entries, fills in anchor hashes, commits them and posts the comment
 
 ## The Decodie Ecosystem
 
