@@ -64,7 +64,7 @@ runs:
 
     - name: Install Decodie skill
       shell: bash
-      run: npx -y skills add owenbush/decodie-skill -s decodie-analyze,decodie-flag-stale -a claude-code
+      run: npx -y skills add owenbush/decodie-skill -s decodie-analyze decodie-flag-stale -a claude-code -y
 
     - name: Run Decodie analysis
       uses: anthropics/claude-code-action@v1
