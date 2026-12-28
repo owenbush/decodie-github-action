@@ -1,6 +1,4 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { INDEX, MARKER, checkEntries, copyPath, pullRequest, readJson, refuseLinks, renderComment, run, statePath, writeJson } from './lib.mjs';
+import { INDEX, MARKER, pullRequest, readJson, readResult, refuseLinks, renderComment, run, statePath, writeJson } from './lib.mjs';
 
 const pr = pullRequest();
 const repo = process.env.GITHUB_REPOSITORY;
@@ -8,24 +6,12 @@ const { files, stale, sessionId, before } = readJson(statePath());
 const sessionFile = `.decodie/sessions/${sessionId}.json`;
 refuseLinks();
 
-// Only these two files come back from the model's copy.
-const index = readJson(join(copyPath(), INDEX));
-const written = join(copyPath(), sessionFile);
-const known = new Set(before.map((entry) => entry.id));
-const added = index.entries.filter((entry) => !known.has(entry.id));
-let session = null;
-if (existsSync(written)) {
-  session = readJson(written);
-  const problems = checkEntries(added, session, sessionId);
-  if (problems.length > 0) {
-    throw new Error(`The model wrote invalid entries, so nothing was published:\n- ${problems.join('\n- ')}`);
-  }
-  writeJson(sessionFile, session);
-} else if (added.length > 0) {
-  throw new Error(`The model added entries but did not write ${sessionFile}`);
-} else if (files.length > 0) {
-  console.log('::warning::The model did not write any entries.');
+const { added, session, problems } = readResult({ sessionId, before });
+if (problems.length > 0) {
+  throw new Error(`The model wrote invalid entries, so nothing was published:\n- ${problems.join('\n- ')}`);
 }
+if (session) writeJson(sessionFile, session);
+else if (files.length > 0) console.log('::warning::The model did not write any entries.');
 
 // Keep existing entries as they were, whatever the model did to them.
 const { version, project } = readJson(INDEX);

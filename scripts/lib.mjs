@@ -86,10 +86,43 @@ export function flagStale(index, changedSince) {
 const LEVELS = ['foundational', 'intermediate', 'advanced', 'ecosystem'];
 const TYPES = ['explanation', 'rationale', 'pattern', 'warning', 'convention'];
 
-/** Checks what the model wrote and fills in the anchor hashes. Returns a list of problems. */
-export function checkEntries(added, session, sessionId) {
+const squash = (value) => value.replace(/\s+/g, ' ').trim();
+const isTextList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+/** Whether the anchor is in the file, ignoring differences in whitespace. Expects a tracked file. */
+function anchorExists({ file, anchor }, tracked) {
+  return squash(anchor) !== '' && tracked.has(file) && squash(readFileSync(file, 'utf8')).includes(squash(anchor));
+}
+
+/**
+ * Reads what the model wrote in its copy, checks it and fills in the anchor hashes.
+ * Must run in the original repository, so anchors are checked against the real files.
+ */
+export function readResult({ sessionId, before }) {
+  const sessionFile = `.decodie/sessions/${sessionId}.json`;
+  const written = join(copyPath(), sessionFile);
+  const known = new Set(before.map((entry) => entry.id));
+  try {
+    const added = readJson(join(copyPath(), INDEX)).entries.filter((entry) => !known.has(entry.id));
+    const session = existsSync(written) ? readJson(written) : null;
+    let problems = [];
+    if (session) problems = checkEntries(added, session, sessionId);
+    else if (added.length > 0) problems = [`${sessionFile} is missing`];
+    return { added, session, problems };
+  } catch (error) {
+    return { added: [], session: null, problems: [`the files could not be read: ${error.message}`] };
+  }
+}
+
+/** Checks new entries and fills in the anchor hashes. Returns a list of problems. */
+function checkEntries(added, session, sessionId) {
   const problems = [];
+  const tracked = new Set(regularFiles());
   if (session.session_id !== sessionId) problems.push(`session_id should be ${sessionId}`);
+  if (typeof session.summary !== 'string') problems.push('the session summary should be text');
+  for (const key of ['timestamp_start', 'timestamp_end']) {
+    if (Number.isNaN(Date.parse(session[key]))) problems.push(`the session ${key} should be a date and time`);
+  }
   if (!Array.isArray(session.entries)) return [...problems, 'the session has no entries list'];
   const contents = new Map(session.entries.map((entry) => [entry.id, entry]));
   for (const entry of added) {
@@ -102,15 +135,21 @@ export function checkEntries(added, session, sessionId) {
     if (entry.content_file !== `sessions/${sessionId}.json`) bad('wrong content_file');
     if (Number.isNaN(Date.parse(entry.timestamp))) bad('invalid timestamp');
     if (entry.lifecycle !== 'active') bad('lifecycle should be active');
-    for (const key of ['topics', 'external_docs', 'cross_references']) {
-      if (!Array.isArray(entry[key])) bad(`${key} should be a list`);
+    for (const key of ['topics', 'cross_references']) {
+      if (!isTextList(entry[key])) bad(`${key} should be a list of text`);
+    }
+    if (!Array.isArray(entry.external_docs) || !entry.external_docs.every((doc) => typeof doc?.label === 'string' && /^https?:/.test(doc?.url))) {
+      bad('external_docs should be a list of objects with label and url');
     }
     if (entry.superseded_by === undefined) entry.superseded_by = null;
     if (!Array.isArray(entry.references) || entry.references.length === 0) bad('no references');
     else {
       for (const reference of entry.references) {
-        if (typeof reference.file !== 'string' || typeof reference.anchor !== 'string') bad('invalid reference');
-        else reference.anchor_hash = anchorHash(reference.anchor);
+        if (typeof reference?.file !== 'string' || typeof reference?.anchor !== 'string') {
+          bad('references should be a list of objects with file, anchor and anchor_hash');
+        } else if (!anchorExists(reference, tracked)) {
+          bad(`this anchor is not in ${reference.file}: ${reference.anchor}`);
+        } else reference.anchor_hash = anchorHash(reference.anchor);
       }
     }
     const content = contents.get(entry.id);
@@ -119,7 +158,7 @@ export function checkEntries(added, session, sessionId) {
       for (const key of ['title', 'code_snippet', 'explanation', 'alternatives_considered']) {
         if (typeof content[key] !== 'string') bad(`${key} should be text`);
       }
-      if (!Array.isArray(content.key_concepts)) bad('key_concepts should be a list');
+      if (!isTextList(content.key_concepts)) bad('key_concepts should be a list of text');
     }
   }
   const ids = new Set(added.map((entry) => entry.id));

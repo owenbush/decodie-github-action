@@ -122,8 +122,48 @@ test('publishes nothing when an entry is invalid', () => {
   assert.equal(t.comments().length, 0);
 });
 
+test('checks formats that models get wrong', () => {
+  const cases = [
+    [({ session }) => { session.summary = { files: 1 }; }, /summary should be text/],
+    [({ entry }) => { entry.external_docs = ['https://php.net']; }, /external_docs should be/],
+    [({ entry }) => { entry.references = ['src/add.ts']; }, /references should be/],
+    [({ entry }) => { entry.references[0].anchor = 'made up'; }, /not in src\/add.ts: made up/],
+    [({ entry }) => { entry.references[0].file = '/etc/hosts'; }, /not in \/etc\/hosts/],
+    [({ session }) => { session.entries[0].alternatives_considered = ['a']; }, /alternatives_considered should be text/],
+  ];
+  const t = setup();
+  t.ok('prepare');
+  for (const [change, message] of cases) {
+    rmSync(join(t.temp, 'decodie-copy/.decodie/index.json'));
+    writeFileSync(join(t.temp, 'decodie-copy/.decodie/index.json'), JSON.stringify({ version: '1.0', project: 'repo', entries: [] }));
+    t.model(change);
+    const result = t.step('publish');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, message);
+  }
+});
+
+test('asks the model once to fix invalid entries', () => {
+  const t = setup();
+  t.ok('prepare');
+  const log = join(t.root, 'calls');
+  executable(join(t.temp, 'opencode/bin/opencode'), `require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');`);
+  t.model(({ session }) => { session.summary = 1; });
+  t.ok('analyze');
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].includes('--continue'));
+  assert.match(calls[1].at(-1), /summary should be text/);
+
+  rmSync(log);
+  t.ok('prepare');
+  t.model();
+  t.ok('analyze');
+  assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 1);
+});
+
 test('puts back existing entries that the model changed or removed', () => {
-  const t = setup({ files: { 'src/add.ts': '1', '.decodie/index.json': indexWith(oldEntry()) } });
+  const t = setup({ files: { 'src/add.ts': 'export const add = 1;', '.decodie/index.json': indexWith(oldEntry()) } });
   t.ok('prepare');
   t.model(({ index }) => { index.entries.pop(); index.project = 'changed'; });
   t.ok('publish');
