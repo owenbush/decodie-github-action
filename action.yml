@@ -20,8 +20,12 @@ inputs:
     description: 'Analysis mode: selective or exhaustive'
     required: false
     default: 'selective'
+  files:
+    description: 'Comma-separated files or folders to analyze instead of the files changed in the PR'
+    required: false
+    default: ''
   max-files:
-    description: 'Maximum number of changed files to analyze (0 for no limit)'
+    description: 'Maximum number of files to analyze (0 for no limit)'
     required: false
     default: '10'
   include:
@@ -54,17 +58,13 @@ runs:
   steps:
     - name: Install OpenCode and the Decodie skill
       shell: bash
-      env:
-        OPENCODE_VERSION: '2.6.7'
-      run: |
-        npm install --global --silent --prefix "$RUNNER_TEMP/opencode" "@opencode/cli@$OPENCODE_VERSION"
-        rm -rf "$RUNNER_TEMP/decodie-skill"
-        git clone --quiet --depth 1 https://github.com/owenbush/decodie-skill.git "$RUNNER_TEMP/decodie-skill"
+      run: bash "$GITHUB_ACTION_PATH/scripts/install.sh"
 
     - name: Find changed files
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
+        FILES: ${{ inputs.files }}
         INCLUDE: ${{ inputs.include }}
         EXCLUDE: ${{ inputs.exclude }}
         MAX_FILES: ${{ inputs.max-files }}

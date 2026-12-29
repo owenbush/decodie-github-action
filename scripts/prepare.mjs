@@ -1,27 +1,30 @@
-import { existsSync, mkdirSync } from 'node:fs';
-import { basename } from 'node:path';
-import { INDEX, flagStale, isPresent, makeCopy, pullRequest, readJson, refuseLinks, run, selectFiles, statePath, writeJson } from './lib.mjs';
+import {
+  INDEX, filesAt, flagStale, isOwnCommit, makeCopy, nextSessionId, openIndex, patterns, pullRequest, readEvent, refuseLinks, run,
+  selectFiles, statePath, writeJson,
+} from './lib.mjs';
 
 const pr = pullRequest();
-if (!pr) throw new Error('Decodie Analyze only runs on pull_request events');
 refuseLinks();
 
-const changed = run('gh', [
-  'api', '--paginate', `repos/${process.env.GITHUB_REPOSITORY}/pulls/${pr.number}/files?per_page=100`,
-  '--jq', '.[] | {filename, status, changes}',
-]).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+const paths = patterns(process.env.FILES);
+let changed;
+if (paths.length > 0) changed = filesAt(paths);
+else if (readEvent().action === 'synchronize' && isOwnCommit()) {
+  console.log('The last commit only added Decodie entries.');
+  changed = [];
+} else {
+  changed = run('gh', [
+    'api', '--paginate', `repos/${process.env.GITHUB_REPOSITORY}/pulls/${pr.number}/files?per_page=100`,
+    '--jq', '.[] | {filename, status, changes}',
+  ]).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+}
 
 const files = selectFiles(changed, {
   include: process.env.INCLUDE,
   exclude: process.env.EXCLUDE,
   max: Number(process.env.MAX_FILES) || 0,
 });
-
-mkdirSync('.decodie/sessions', { recursive: true });
-if (!existsSync(INDEX)) {
-  writeJson(INDEX, { version: '1.0', project: basename(process.env.GITHUB_REPOSITORY), entries: [] });
-}
-const index = readJson(INDEX);
+const index = openIndex();
 
 let stale = [];
 if (process.env.FLAG_STALE === 'true') {
@@ -49,11 +52,6 @@ if (process.env.FLAG_STALE === 'true') {
 
 makeCopy();
 
-const day = new Date().toISOString().slice(0, 10);
-let number = 1;
-const id = () => `analyze-${day}-${String(number).padStart(3, '0')}`;
-while (isPresent(`.decodie/sessions/${id()}.json`)) number += 1;
-
-writeJson(statePath(), { files, stale, sessionId: id(), before: index.entries });
+writeJson(statePath(), { files, stale, sessionId: nextSessionId('analyze'), before: index.entries });
 console.log(`Files to analyze: ${files.length}${files.map((file) => `\n  ${file}`).join('')}`);
 console.log(`Newly stale entries: ${stale.length}`);

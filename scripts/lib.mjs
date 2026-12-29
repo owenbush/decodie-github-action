@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 export const INDEX = '.decodie/index.json';
 export const statePath = () => join(process.env.RUNNER_TEMP, 'decodie-state.json');
@@ -10,10 +10,17 @@ export const copyPath = () => join(process.env.RUNNER_TEMP, 'decodie-copy');
 export const run = (command, args, options = {}) =>
   execFileSync(command, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
 
-export const pullRequest = () =>
-  JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request;
-
 export const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
+export const readEvent = () => readJson(process.env.GITHUB_EVENT_PATH);
+
+/** The pull request that started this run, or that the comment that started it is on. */
+export function pullRequest() {
+  const { pull_request: pr, issue } = readEvent();
+  if (pr) return pr;
+  if (!issue?.pull_request) throw new Error('Decodie only runs on pull requests and their comments');
+  return JSON.parse(run('gh', ['api', `repos/${process.env.GITHUB_REPOSITORY}/pulls/${issue.number}`]));
+}
+
 export const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 
 /** Unlike existsSync, this also sees symbolic links that lead nowhere. */
@@ -25,6 +32,52 @@ export function refuseLinks() {
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${path} is a symbolic link`);
   }
 }
+
+/** Reads the index, creating it first if needed. */
+export function openIndex() {
+  mkdirSync('.decodie/sessions', { recursive: true });
+  if (!existsSync(INDEX)) {
+    writeJson(INDEX, { version: '1.0', project: basename(process.env.GITHUB_REPOSITORY), entries: [] });
+  }
+  return readJson(INDEX);
+}
+
+export function saveIndex({ version, project }, entries) {
+  entries.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  writeJson(INDEX, { version, project, entries });
+}
+
+export function nextSessionId(kind) {
+  const day = new Date().toISOString().slice(0, 10);
+  for (let number = 1; ; number += 1) {
+    const id = `${kind}-${day}-${String(number).padStart(3, '0')}`;
+    if (!isPresent(`.decodie/sessions/${id}.json`)) return id;
+  }
+}
+
+const AUTHOR = '41898282+github-actions[bot]@users.noreply.github.com';
+const COMMIT_PREFIX = 'docs(decodie): auto-generated';
+
+/** Commits only the given files to the pull request branch. */
+export function commitEntries(pr, files, what) {
+  if (pr.head.repo?.full_name !== process.env.GITHUB_REPOSITORY) {
+    console.log('::warning::Entries were not committed because this pull request comes from a fork.');
+    return;
+  }
+  if (run('git', ['rev-parse', 'HEAD']).trim() === process.env.GITHUB_SHA) {
+    // This is GitHub's temporary merge commit, which must not end up on the branch.
+    throw new Error('Set ref: ${{ github.head_ref }} on actions/checkout so entries can be committed');
+  }
+  run('git', ['add', '--', ...files]);
+  run('git', [
+    '-c', 'user.name=github-actions[bot]', '-c', `user.email=${AUTHOR}`,
+    'commit', '--no-verify', '-m', `${COMMIT_PREFIX} ${what}`, '--', ...files,
+  ]);
+  run('git', ['push', '--no-verify', 'origin', `HEAD:refs/heads/${pr.head.ref}`]);
+}
+
+/** Whether the last commit is one of ours, so there is nothing new to analyze. */
+export const isOwnCommit = () => run('git', ['log', '-1', '--format=%ae %s']).startsWith(`${AUTHOR} ${COMMIT_PREFIX}`);
 
 export const anchorHash = (anchor) => createHash('sha256').update(anchor).digest('hex').slice(0, 8);
 
@@ -53,7 +106,11 @@ export function makeCopy() {
 const SKIPPED =
   /(^|\/)(node_modules|vendor|dist|build|\.git|\.ddev|\.decodie)\/|(^|\/)(package-lock\.json|composer\.lock|yarn\.lock|pnpm-lock\.yaml)$|\.(min\.js|min\.css|map|png|jpe?g|gif|webp|ico|pdf|zip|gz|woff2?|ttf|eot|mp4|mp3)$/i;
 
-const patterns = (value) => (value ?? '').split(',').map((item) => item.trim()).filter(Boolean);
+export const patterns = (value) => (value ?? '').split(',').map((item) => item.trim()).filter(Boolean);
+
+/** Tracked files at or below the given paths, in the format that selectFiles expects. */
+export const filesAt = (paths) =>
+  regularFiles(paths.map((path) => `:(literal)${path}`)).map((filename) => ({ filename, status: 'modified', changes: 0 }));
 
 /** Picks the files to analyze. Git does the glob matching. */
 export function selectFiles(changed, { include, exclude, max }) {
@@ -87,7 +144,7 @@ const LEVELS = ['foundational', 'intermediate', 'advanced', 'ecosystem'];
 const TYPES = ['explanation', 'rationale', 'pattern', 'warning', 'convention'];
 
 const squash = (value) => value.replace(/\s+/g, ' ').trim();
-const isTextList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
+export const isTextList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
 
 /** Whether the anchor is in the file, ignoring differences in whitespace. Expects a tracked file. */
 function anchorExists({ file, anchor }, tracked) {
@@ -168,10 +225,11 @@ function checkEntries(added, session, sessionId) {
 }
 
 export const MARKER = '<!-- decodie-analysis -->';
+export const FOOTER = '\n---\n[Decodie](https://decodie.owenbush.dev)\n';
 const MAX_COMMENT = 60_000;
 // Stops text written by the model from notifying people.
-const text = (value) => String(value).replaceAll('@', '@\u200b');
-const inline = (value) => text(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replace(/\s+/g, ' ');
+export const text = (value) => String(value).replaceAll('@', '@\u200b');
+export const inline = (value) => text(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replace(/\s+/g, ' ');
 
 export function renderComment({ added, session, stale }) {
   const contents = new Map((session?.entries ?? []).map((entry) => [entry.id, entry]));
@@ -180,7 +238,6 @@ export function renderComment({ added, session, stale }) {
     const { file } = entry.references[0];
     byFile.set(file, [...(byFile.get(file) ?? []), entry]);
   }
-  const footer = '\n---\n[Decodie](https://decodie.owenbush.dev)\n';
   let body = `${MARKER}\n## 📖 Decodie Analysis\n\n${added.length} new ${added.length === 1 ? 'entry' : 'entries'}.\n`;
   if (stale.length > 0) {
     body += '\n### ⚠ Stale entries\n\n';
@@ -205,5 +262,5 @@ export function renderComment({ added, session, stale }) {
     else body += section;
   }
   if (left > 0) body += `\n${left} more in \`.decodie/\`: too long to show here.\n`;
-  return body + footer;
+  return body + FOOTER;
 }

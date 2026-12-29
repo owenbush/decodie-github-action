@@ -17,7 +17,7 @@ const executable = (path, body) => {
   chmodSync(path, 0o755);
 };
 
-function setup({ files = { 'src/add.ts': 'export const add = 1;\n' }, links = {}, changed, fork = false } = {}) {
+function setup({ files = { 'src/add.ts': 'export const add = 1;\n' }, links = {}, changed, fork = false, event: extra } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'decodie-'));
   folders.push(root);
   const repo = join(root, 'repo');
@@ -42,14 +42,17 @@ function setup({ files = { 'src/add.ts': 'export const add = 1;\n' }, links = {}
 
   changed ??= [...Object.keys(files), ...Object.keys(links)].map((filename) => ({ filename, status: 'added', changes: 1 }));
   writeFileSync(join(root, 'changed'), changed.map((file) => JSON.stringify(file)).join('\n'));
+  const pr = { number: 7, head: { ref: 'feature', repo: { full_name: fork ? 'someone/repo' : 'o/repo' } } };
   executable(join(root, 'bin/gh'), `
 const fs = require('node:fs'); const args = process.argv.slice(2); const root = ${JSON.stringify(root)};
-if (args.some((arg) => arg.includes('/files?'))) console.log(fs.readFileSync(root + '/changed', 'utf8'));
+if (args.some((arg) => arg.includes('.diff'))) console.log('the diff');
+else if (args.at(-1) === 'repos/o/repo/pulls/7') console.log(JSON.stringify(${JSON.stringify(pr)}));
+else if (args.some((arg) => arg.includes('/files?'))) console.log(fs.readFileSync(root + '/changed', 'utf8'));
 else if (args.includes('--method')) fs.appendFileSync(root + '/comments', JSON.stringify({ args, body: JSON.parse(fs.readFileSync(0, 'utf8')).body }) + '\\n');
 else if (fs.existsSync(root + '/comments')) console.log('42');
 `);
   const event = join(root, 'event.json');
-  writeFileSync(event, JSON.stringify({ pull_request: { number: 7, head: { ref: 'feature', repo: { full_name: fork ? 'someone/repo' : 'o/repo' } } } }));
+  writeFileSync(event, JSON.stringify(extra ?? { action: 'opened', pull_request: pr }));
   const env = {
     PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: root, RUNNER_TEMP: temp, GITHUB_EVENT_PATH: event,
     GITHUB_REPOSITORY: 'o/repo', GITHUB_SHA: 'merge', GH_TOKEN: 'gh-secret', FLAG_STALE: 'true', COMMENT: 'true',
@@ -244,4 +247,104 @@ test('does not commit for forks, or from the merge commit', () => {
   const result = merge.step('publish', { GITHUB_SHA: merge.git('rev-parse', 'HEAD') });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /head_ref/);
+});
+
+const issueComment = { issue: { number: 7, pull_request: {} }, comment: { id: 5 } };
+const reviewComment = { pull_request: { number: 7, head: { ref: 'feature', repo: { full_name: 'o/repo' } } }, comment: { id: 6, in_reply_to_id: 4, path: 'src/add.ts' } };
+/** A stand-in for OpenCode that writes one file and records its arguments. */
+const writes = (t, file, content) => executable(join(t.temp, 'opencode/bin/opencode'),
+  `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(content)}); fs.appendFileSync(${JSON.stringify(join(t.root, 'calls'))}, JSON.stringify({ args: process.argv.slice(2), env: process.env }) + '\\n');`);
+const calls = (t) => readFileSync(join(t.root, 'calls'), 'utf8').trim().split('\n').map(JSON.parse);
+const reply = (t, request, extra = {}) => {
+  const env = { REQUEST: JSON.stringify(request), ...extra };
+  for (const name of ['reply-prepare', 'reply-write', 'reply-post']) t.ok(name, env);
+};
+
+test('analyzes chosen files when asked in a comment, and always answers', () => {
+  const t = setup({ files: { 'src/add.ts': 'export const add = 1;', 'lib/b.ts': '1', 'lib/c.ts': '1' }, event: issueComment });
+  t.ok('prepare', { FILES: 'src/add.ts' });
+  assert.deepEqual(t.state().files, ['src/add.ts']);
+  t.model();
+  t.ok('publish', { COMMIT: 'false' });
+  t.ok('prepare', { FILES: 'lib' });
+  assert.deepEqual(t.state().files, ['lib/b.ts', 'lib/c.ts']);
+  t.ok('publish');
+  assert.deepEqual(t.comments().map((comment) => comment.args.includes('POST')), [true, true]);
+  assert.match(t.comments()[1].body, /^<!-- .*\n.*\n\n0 new entries/);
+  assert.equal(t.git('log', '--format=%s', 'origin/feature'), 'first');
+});
+
+test('does not analyze again after its own commit', () => {
+  const t = setup({ event: { action: 'synchronize', pull_request: reviewComment.pull_request } });
+  t.ok('prepare');
+  assert.equal(t.state().files.length, 1);
+  t.model();
+  t.ok('publish');
+  assert.match(t.ok('prepare'), /only added Decodie entries/);
+  assert.equal(t.state().files.length, 0);
+});
+
+test('stops at once when the account has no quota', () => {
+  const t = setup();
+  t.ok('prepare');
+  executable(join(t.temp, 'opencode/bin/opencode'), "console.error('! retrying (attempt 2): AiError: you have used up your daily free allocation'); setTimeout(() => {}, 60000);");
+  const start = Date.now();
+  const result = t.step('analyze');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no quota or credit left/);
+  assert.ok(Date.now() - start < 10_000);
+});
+
+test('replies in the review thread, without notifying people', () => {
+  const t = setup({ files: { 'src/add.ts': '1', '.decodie/reply.md': 'planted' }, event: reviewComment });
+  writes(t, '.decodie/reply.md', 'Ask @someone about `@param`.');
+  reply(t, { command: 'explain', text: 'why?', target: null, path: 'src/add.ts', line: 1, diffHunk: '+1' });
+  const [comment] = t.comments();
+  assert.ok(comment.args.includes('repos/o/repo/pulls/7/comments/4/replies'));
+  assert.ok(comment.body.includes('Ask @\u200bsomeone about `@param`.'));
+  const [{ args, env }] = calls(t);
+  assert.ok(!JSON.stringify(env).includes('gh-secret'));
+  assert.match(args.at(-1), /"why\?"/);
+  const { permissions } = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+  assert.deepEqual(permissions.filter((rule) => rule.action === 'edit').map((rule) => rule.resource), ['.decodie/reply.md']);
+});
+
+test('ignores a reply that came with the pull request', () => {
+  const t = setup({ files: { 'src/add.ts': '1', '.decodie/reply.md': 'planted' }, event: issueComment });
+  const env = { REQUEST: JSON.stringify({ command: 'question', text: 'hi' }) };
+  t.ok('reply-prepare', env);
+  const result = t.step('reply-post', env);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /reply\.md is missing/);
+  assert.equal(t.comments().length, 0);
+});
+
+test('saves an overview, and replaces it the next time', () => {
+  const t = setup({ event: issueComment });
+  const overview = { title: 'Overview', topics: ['math'], purpose: 'p', structure: 's', entry_points: ['add()'], dependencies: [] };
+  writes(t, '.decodie/overview.json', JSON.stringify(overview));
+  const request = { command: 'overview', text: '', target: 'src/add.ts' };
+  reply(t, request, { COMMIT: 'false' });
+  assert.equal(t.git('log', '--format=%s', 'origin/feature'), 'first', 'does not commit unless asked to');
+  reply(t, request, { COMMIT: 'true' });
+  const saved = () => JSON.parse(t.git('show', 'origin/feature:.decodie/index.json')).entries;
+  const [first] = saved();
+  assert.deepEqual(first.sources, ['src/add.ts']);
+  assert.equal(first.references[0].anchor_hash, anchorHash('export const add = 1;'));
+  reply(t, request, { COMMIT: 'true' });
+  assert.equal(saved().length, 1);
+  assert.equal(saved()[0].id, first.id);
+  assert.notEqual(saved()[0].content_file, first.content_file);
+  assert.match(t.comments().at(-1).body, /replaces the earlier overview/);
+});
+
+test('asks the model once to fix an invalid overview', () => {
+  const t = setup({ event: issueComment });
+  writes(t, '.decodie/overview.json', '{"title": 1}');
+  const env = { REQUEST: JSON.stringify({ command: 'overview', text: '', target: './' }) };
+  t.ok('reply-prepare', env);
+  t.ok('reply-write', env);
+  assert.equal(calls(t).length, 2);
+  assert.match(calls(t)[1].args.at(-1), /title should be text/);
+  assert.equal(t.step('reply-post', env).status, 1);
 });

@@ -51,7 +51,8 @@ Entries use the same skill and format as any other agent with the skill installe
 | `api-key` | API key for that provider | required |
 | `base-url` | Base URL of an OpenAI-compatible API, for providers OpenCode does not know about | `""` |
 | `mode` | Analysis mode: `selective` or `exhaustive` | `selective` |
-| `max-files` | Maximum number of changed files to analyze (0 for no limit) | `10` |
+| `files` | Comma-separated files or folders to analyze instead of the files changed in the PR | `""` |
+| `max-files` | Maximum number of files to analyze (0 for no limit) | `10` |
 | `include` | Comma-separated glob patterns for files to include | `""` |
 | `exclude` | Comma-separated glob patterns for files to exclude | `""` |
 | `comment` | Whether to post a PR comment with the analysis summary | `true` |
@@ -187,6 +188,12 @@ permissions:
 
 Use `actions/checkout` with `ref: ${{ github.head_ref }}` so commits go to the PR branch.
 
+### Checks on Decodie's commits
+
+Decodie's commit becomes the last commit on the PR. GitHub holds workflows for commits pushed with the default token until someone with write access selects **Approve workflows to run** on the PR. This matters if your branch protection requires checks to pass.
+
+To run them without approval, give `actions/checkout` a `token` from a GitHub App or a personal access token, or set `commit: 'false'`. Decodie does not analyze its own commits again.
+
 ### Security
 
 The model reads code from the pull request, which could contain text that tries to manipulate it. To limit what that can do:
@@ -203,6 +210,8 @@ A malicious pull request can still produce misleading entries, so review them li
 1. `scripts/prepare.mjs` finds the changed files, flags stale entries and makes the copy the model works in
 2. `scripts/analyze.mjs` runs OpenCode with the `decodie-analyze` skill
 3. `scripts/publish.mjs` checks the new entries, fills in anchor hashes, commits them and posts the comment
+
+The `reply` folder is a second action that answers comments with explanations and overviews. It is made for [decodie-github-bot](https://github.com/owenbush/decodie-github-bot), which checks who is asking first.
 
 ## The Decodie Ecosystem
 

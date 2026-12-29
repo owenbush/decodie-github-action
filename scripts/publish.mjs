@@ -1,4 +1,7 @@
-import { INDEX, MARKER, pullRequest, readJson, readResult, refuseLinks, renderComment, run, statePath, writeJson } from './lib.mjs';
+import {
+  INDEX, MARKER, commitEntries, pullRequest, readEvent, readJson, readResult, refuseLinks, renderComment, run, saveIndex, statePath,
+  writeJson,
+} from './lib.mjs';
 
 const pr = pullRequest();
 const repo = process.env.GITHUB_REPOSITORY;
@@ -14,34 +17,21 @@ if (session) writeJson(sessionFile, session);
 else if (files.length > 0) console.log('::warning::The model did not write any entries.');
 
 // Keep existing entries as they were, whatever the model did to them.
-const { version, project } = readJson(INDEX);
-const entries = [...added, ...before].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
-writeJson(INDEX, { version, project, entries });
+saveIndex(readJson(INDEX), [...added, ...before]);
 console.log(`New entries: ${added.length}`);
 
-if (added.length === 0 && stale.length === 0) process.exit(0);
+// Someone who asked for this in a comment always gets an answer.
+const requested = Boolean(readEvent().comment);
+const changed = added.length > 0 || stale.length > 0;
+if (!changed && !requested) process.exit(0);
 
-if (process.env.COMMIT === 'true') {
-  if (pr.head.repo?.full_name !== repo) {
-    console.log('::warning::Entries were not committed because this pull request comes from a fork.');
-  } else if (run('git', ['rev-parse', 'HEAD']).trim() === process.env.GITHUB_SHA) {
-    // This is GitHub's temporary merge commit, which must not end up on the branch.
-    throw new Error('Set ref: ${{ github.head_ref }} on actions/checkout so entries can be committed');
-  } else {
-    run('git', ['add', '--', INDEX, ...(session ? [sessionFile] : [])]);
-    run('git', [
-      '-c', 'user.name=github-actions[bot]',
-      '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
-      'commit', '--no-verify', '-m', 'docs(decodie): auto-generated entries from PR analysis',
-      '--', INDEX, ...(session ? [sessionFile] : []),
-    ]);
-    run('git', ['push', '--no-verify', 'origin', `HEAD:refs/heads/${pr.head.ref}`]);
-  }
+if (changed && process.env.COMMIT === 'true') {
+  commitEntries(pr, [INDEX, ...(session ? [sessionFile] : [])], 'entries from PR analysis');
 }
 
 if (process.env.COMMENT === 'true') {
   const input = JSON.stringify({ body: renderComment({ added, session, stale }) });
-  const existing = run('gh', [
+  const existing = requested ? undefined : run('gh', [
     'api', '--paginate', `repos/${repo}/issues/${pr.number}/comments?per_page=100`,
     '--jq', `.[] | select(.user.type == "Bot" and (.body | startswith("${MARKER}"))) | .id`,
   ]).split('\n').filter(Boolean)[0];
