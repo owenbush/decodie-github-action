@@ -201,6 +201,7 @@ The model reads code from the pull request, which could contain text that tries 
 - The model has no shell or web tools and is never given the GitHub token. It can read files and write only the new Decodie entries.
 - It works in a copy of the repository without `.git`, symbolic links or `.env` files.
 - OpenCode config, plugins and agent instructions in the repository are ignored.
+- OpenCode and the Decodie skill are pinned to fixed versions in `scripts/install.sh`.
 - Entries are checked before anything is committed, and existing entries cannot be changed by the model.
 
 A malicious pull request can still produce misleading entries, so review them like any other change. Use this action with `pull_request`, not `pull_request_target`.
