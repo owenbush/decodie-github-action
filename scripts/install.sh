@@ -3,7 +3,7 @@
 set -euo pipefail
 
 OPENCODE_VERSION=2.6.7
-# A commit of https://github.com/owenbush/decodie-skill. Update it to release changes to the skills.
+# decodie-skill v1.0.0. This is a commit because tags can be moved. Update both to use a newer release.
 SKILL_COMMIT=ff908b031ecba7406bcbb29a0e830b88beef9b40
 
 npm install --global --silent --prefix "$RUNNER_TEMP/opencode" "@opencode/cli@$OPENCODE_VERSION"
