@@ -1,0 +1,57 @@
+name: 'Decodie Reply'
+description: 'Answers a pull request comment with an explanation, an overview or an answer. Used by decodie-github-bot, which must check who is asking first'
+author: 'owenbush'
+
+inputs:
+  request:
+    description: 'JSON with command (explain, overview or question), text, target, and path, line and diffHunk for review comments'
+    required: true
+  model:
+    description: 'Model to use, as provider/model'
+    required: true
+  api-key:
+    description: 'API key for the provider named in model'
+    required: true
+  base-url:
+    description: 'Base URL of an OpenAI-compatible API. Only needed for providers OpenCode does not know about'
+    required: false
+    default: ''
+  commit:
+    description: 'Whether to commit overviews to .decodie/ in the PR branch'
+    required: false
+    default: 'false'
+  github-token:
+    description: 'GitHub token with pull request write permission, and contents write permission to commit'
+    required: false
+    default: '${{ github.token }}'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install OpenCode and the Decodie skill
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../scripts/install.sh"
+
+    - name: Copy the code
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: node "$GITHUB_ACTION_PATH/../scripts/reply-prepare.mjs"
+
+    # This step runs the model, so it is never given the GitHub token.
+    - name: Write the reply
+      shell: bash
+      env:
+        REQUEST: ${{ inputs.request }}
+        MODEL: ${{ inputs.model }}
+        DECODIE_API_KEY: ${{ inputs.api-key }}
+        BASE_URL: ${{ inputs.base-url }}
+      run: node "$GITHUB_ACTION_PATH/../scripts/reply-write.mjs"
+
+    - name: Check and post the reply
+      shell: bash
+      env:
+        REQUEST: ${{ inputs.request }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        COMMIT: ${{ inputs.commit }}
+      run: node "$GITHUB_ACTION_PATH/../scripts/reply-post.mjs"
